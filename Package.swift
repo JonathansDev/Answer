@@ -15,7 +15,10 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "FugueCommands", targets: ["FugueCommands"]),
+        .library(name: "FugueFiles", targets: ["FugueFiles"]),
+        .library(name: "FugueLanguage", targets: ["FugueLanguage"]),
         .library(name: "FugueText", targets: ["FugueText"]),
+        .library(name: "FugueView", targets: ["FugueView"]),
     ],
     targets: [
         .target(name: "FugueCheck", swiftSettings: settings),
@@ -28,6 +31,9 @@ let package = Package(
             dependencies: ["FugueCommands"],
             swiftSettings: settings
         ),
+        .target(name: "FugueFiles", swiftSettings: settings),
+        .target(name: "FugueLanguage", dependencies: ["FugueText"], swiftSettings: settings),
+        .target(name: "FugueView", dependencies: ["FugueLanguage", "FugueText"], swiftSettings: settings),
         .executableTarget(name: "FugueCI", swiftSettings: settings),
         .executableTarget(
             name: "FugueCommandsBenchmarks",
@@ -39,6 +45,12 @@ let package = Package(
             name: "FugueTextBenchmarks",
             dependencies: ["FugueText", "FugueCommands", "FugueCheck"],
             path: "Benchmarks/FugueText",
+            swiftSettings: settings
+        ),
+        .executableTarget(
+            name: "FugueViewBenchmarks",
+            dependencies: ["FugueView", "FugueText", "FugueCheck"],
+            path: "Benchmarks/FugueView",
             swiftSettings: settings
         ),
         .testTarget(
@@ -57,6 +69,17 @@ let package = Package(
             name: "FugueTextTests",
             dependencies: ["FugueText", "FugueCommands", "FugueCheck"],
             exclude: ["Mutants"],
+            swiftSettings: settings
+        ),
+        .testTarget(name: "FugueFilesTests", dependencies: ["FugueFiles", "FugueCheck"], swiftSettings: settings),
+        .testTarget(
+            name: "FugueLanguageTests",
+            dependencies: ["FugueLanguage", "FugueText", "FugueCheck"],
+            swiftSettings: settings
+        ),
+        .testTarget(
+            name: "FugueViewTests",
+            dependencies: ["FugueView", "FugueLanguage", "FugueText", "FugueCheck"],
             swiftSettings: settings
         ),
     ],

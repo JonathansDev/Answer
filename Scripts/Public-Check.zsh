@@ -23,9 +23,10 @@ for entry in ${(f)"$(<$root/Scripts/Core-Paths)"}; do
     [[ $file == *.swift ]] || continue
     case $entry in
       Tests/*)
-        # A test function is the first `func` at or after an `@Test` line.
+        # A test function is the first `func` at or after an `@Test` line that is not inside quoted text.
         names+=(${(f)"$(awk '/@Test/ { t = 1 } t && match($0, /func [A-Za-z_][A-Za-z0-9_]*/) {
-          print substr($0, RSTART + 5, RLENGTH - 5); t = 0 }' $file)"}) ;;
+          name = substr($0, RSTART + 5, RLENGTH - 5); before = substr($0, 1, RSTART - 1)
+          if (gsub(/"/, "", before) % 2 == 0) { print name; t = 0 } }' $file)"}) ;;
       # Contract and benchmark files are named after targets, which Package.swift names in public.
       Sources/*) names+=(${file:t:r}) ;;
     esac

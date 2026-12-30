@@ -3,3 +3,10 @@ Contracts/FugueText.swift
 Tests/FugueTextTests
 Benchmarks/FugueText
 Scripts/Layers.json
+Sources/FugueView
+Contracts/FugueView.swift
+Tests/FugueViewTests
+Benchmarks/FugueView
+Sources/FugueLanguage
+Contracts/FugueLanguage.swift
+Tests/FugueLanguageTests
