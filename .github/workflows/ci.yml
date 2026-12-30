@@ -4,8 +4,8 @@
 # (Scripts/Read-Log.zsh).
 #
 # Four tiers, all in the `checks` job below:
-#   push      every push to a branch without an open pull request, on xcode-27 only; with one, the merge
-#             tier checks the same version and more
+#   push      every push to a branch without an open pull request, on both systems, because GitHub may
+#             have no Mac of one to give; with one, the merge tier checks the same version and more
 #   merge     pull requests into main, on xcode-27 and macos-26; both are required checks
 #   step      one spec finished: by hand with `spec`, and once a day for the specs whose module
 #             changed on main; new seeds, on both generations
@@ -207,7 +207,7 @@ jobs:
 
           job() { printf '{"runner":"%s","part":%s,"parts":%s,"label":"%s"}' "$1" "$2" "$3" "$4"; }
           case "$tier" in
-            push) title=Push jobs="[$(job xcode-27 1 1 xcode-27)]" ;;
+            push) title=Push jobs="[$(job xcode-27 1 1 xcode-27),$(job macos-26 1 1 macos-26)]" ;;
             merge|step)
               title=Merge
               [ "$tier" = merge ] || title=Step
