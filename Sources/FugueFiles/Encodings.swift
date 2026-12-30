@@ -167,7 +167,11 @@ public struct FileCoders: Sendable {
             return try? read(bytes, with: marked)
         }
         for coder in coders where !coder.name.hasPrefix("UTF-16") {
-            if let result = try? read(bytes, with: coder) { return result }
+            guard let result = try? read(bytes, with: coder) else { continue }
+            // Japanese and mainland Chinese files read as Big5 full of such characters. Only the first rows, where
+            // people put theirs, are believed without somebody choosing Big5.
+            if coder is Big5Coder, result.text.unicodeScalars.contains(where: { (0xE311...0xF8FF).contains($0.value) }) { continue }
+            return result
         }
         return nil
     }

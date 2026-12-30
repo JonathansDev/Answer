@@ -64,8 +64,8 @@ public struct UTF16Coder: TextCoder {
     public func encode(_ text: String) throws(EncodingFailure) -> Data { contractOnly() }
 }
 
-/// Big5 as Taiwan's Windows writes it (code page 950). Never yields private use characters that the bytes do
-/// not hold, and never puts a stand-in for a character Big5 lacks.
+/// Big5 as Taiwan's Windows writes it (code page 950). A code Windows leaves to the person is the private use
+/// character Windows gives it, and is written back as it was. Never puts a stand-in for a character Big5 lacks.
 public struct Big5Coder: TextCoder {
     public init() {}
     public var name: String { contractOnly() }

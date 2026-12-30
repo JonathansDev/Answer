@@ -64,14 +64,14 @@ struct CoderTests {
         #expect(throws: DecodingFailure(byteOffset: offset)) { try Big5Coder().decode(Data(bytes)) }
     }
 
-    /// U+30FB would come back as U+2027, and a private use character could not be read again.
+    /// U+30FB would come back as U+2027, and the Apple logo is no character of code page 950.
     @Test(
         arguments: [
             ("中喆文", [1..<2]),
             ("喆😀中👨‍👩‍👧x", [0..<2, 3..<4]),
             ("a𠮷", [1..<2]),
             ("・", [0..<1]),
-            ("\u{E000}", [0..<1]),
+            ("\u{F8FF}", [0..<1]),
             ("e\u{301}中", [0..<1]),
         ] as [(String, [Range<Int>])])
     func big5NamesWhatItCannotHold(text: String, ranges: [Range<Int>]) {
@@ -89,6 +89,24 @@ struct CoderTests {
         }
     }
 
+    /// The first and last code of each part Windows leaves to the person, with the characters of code page 950.
+    @Test(
+        arguments: [
+            ([0xFA, 0x40], 0xE000), ([0xFE, 0xFE], 0xE310), ([0x8E, 0x40], 0xE311), ([0xA0, 0xFE], 0xEEB7),
+            ([0x81, 0x40], 0xEEB8), ([0x8D, 0xFE], 0xF6B0), ([0xC8, 0xFE], 0xF848),
+        ] as [([UInt8], UInt32)])
+    func big5KeepsCharactersPeopleMade(bytes: [UInt8], value: UInt32) throws {
+        let text = try Big5Coder().decode(Data(bytes))
+        #expect(text.unicodeScalars.map(\.value) == [value])
+        #expect(try Big5Coder().encode(text) == Data(bytes))
+    }
+
+    /// A surname and a character of the person's own is found to be Big5; Japanese (Shift JIS) is not.
+    @Test func onlyTheUsualRowsAreBelievedUnasked() {
+        #expect(FileCoders.standard.decode(Data([0xB3, 0xAF, 0xFA, 0x40]))?.text == "陳\u{E000}")
+        #expect(FileCoders.standard.decode(Data([0x93, 0xFA, 0x96, 0x7B])) == nil)
+    }
+
     /// Whatever bytes a coder accepts, it writes back unchanged.
     @Test(arguments: seeds(for: .current))
     func acceptedBytesAreKept(seed: UInt64) throws {
@@ -100,7 +118,7 @@ struct CoderTests {
             for coder in coders {
                 guard let text = try? coder.decode(bytes) else { continue }
                 #expect(try coder.encode(text) == bytes, "\(coder.name), seed \(seed)")
-                #expect(!text.unicodeScalars.contains { coder.name == "Big5" && $0.properties.generalCategory == .privateUse })
+                #expect(!text.unicodeScalars.contains { coder.name == "Big5" && (0xF849...0xF8FF).contains($0.value) })
             }
         }
     }

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Big5 as Taiwan's Windows writes it (code page 950). Never yields private use characters that the bytes do
-/// not hold, and never puts a stand-in for a character Big5 lacks.
+/// Big5 as Taiwan's Windows writes it (code page 950). A code Windows leaves to the person is the private use
+/// character Windows gives it, and is written back as it was. Never puts a stand-in for a character Big5 lacks.
 ///
 /// Code page 950 is stateless: a byte below 0x80 is ASCII, any other character is a pair of bytes. A pair is
 /// read only when writing its character gives the same pair, and a character is written only when reading the
@@ -91,7 +91,9 @@ private final class Big5Table {
         let key = UInt16(lead) << 8 | UInt16(trail)
         if let known = read[key] { return known }
         var result: Unicode.Scalar?
-        if let scalar = convertedScalar(lead: lead, trail: trail),
+        if let scalar = userDefinedScalar(lead: lead, trail: trail) {
+            result = scalar
+        } else if let scalar = convertedScalar(lead: lead, trail: trail),
             convertedPair(for: scalar) == Pair(lead: lead, trail: trail)
         {
             result = scalar
@@ -103,11 +105,48 @@ private final class Big5Table {
     func pair(for scalar: Unicode.Scalar) -> Pair? {
         if let known = written[scalar] { return known }
         var result: Pair?
-        if let pair = convertedPair(for: scalar), convertedScalar(lead: pair.lead, trail: pair.trail) == scalar {
+        if let pair = userDefinedPair(for: scalar) {
+            result = pair
+        } else if let pair = convertedPair(for: scalar), convertedScalar(lead: pair.lead, trail: pair.trail) == scalar {
             result = pair
         }
         written.updateValue(result, forKey: scalar)
         return result
+    }
+
+    /// The codes Windows leaves to the person, as rows of 157: the first lead byte, how many, and the first private
+    /// use character. The last row starts in the middle, at the trail byte 0xA1.
+    private static let userDefined: [(lead: UInt32, rows: UInt32, skipped: UInt32, first: UInt32)] = [
+        (0xFA, 5, 0, 0xE000), (0x8E, 19, 0, 0xE311), (0x81, 13, 0, 0xEEB8), (0xC6, 3, 63, 0xF6B1),
+    ]
+
+    /// Nil for a code outside those rows, and for one the system has a character of its own for.
+    private func userDefinedScalar(lead: UInt8, trail: UInt8) -> Unicode.Scalar? {
+        let column: UInt32
+        switch trail {
+        case 0x40...0x7E: column = UInt32(trail) - 0x40
+        case 0xA1...0xFE: column = UInt32(trail) - 0xA1 + 63
+        default: return nil
+        }
+        for part in Self.userDefined where (part.lead..<(part.lead + part.rows)).contains(UInt32(lead)) {
+            let place = (UInt32(lead) - part.lead) * 157 + column
+            guard place >= part.skipped, convertedScalar(lead: lead, trail: trail) == nil else { return nil }
+            return Unicode.Scalar(part.first + place - part.skipped)
+        }
+        return nil
+    }
+
+    private func userDefinedPair(for scalar: Unicode.Scalar) -> Pair? {
+        for part in Self.userDefined {
+            let count = part.rows * 157 - part.skipped
+            guard (part.first..<(part.first + count)).contains(scalar.value) else { continue }
+            let place = scalar.value - part.first + part.skipped
+            let column = place % 157
+            let lead = UInt8(part.lead + place / 157)
+            let trail = UInt8(column < 63 ? 0x40 + column : 0xA1 + column - 63)
+            return userDefinedScalar(lead: lead, trail: trail) == scalar ? Pair(lead: lead, trail: trail) : nil
+        }
+        return nil
     }
 
     private func convertedScalar(lead: UInt8, trail: UInt8) -> Unicode.Scalar? {
