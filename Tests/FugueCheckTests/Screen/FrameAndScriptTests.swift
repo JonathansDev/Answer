@@ -39,7 +39,8 @@ private final class Recorder: NSView {
         #expect(view.draws >= 21)
         #expect(result.rounds.count == 4)
         #expect(result.input == "a small view, idle main thread")
-        #expect(view.window == nil)
+        let isLoose = unsafe view.window == nil
+        #expect(isLoose)
     }
 
     @Test func fugueCheckScreenR7ALoadedMainThreadIsInTheTime() async {

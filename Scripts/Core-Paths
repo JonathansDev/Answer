@@ -10,3 +10,8 @@ Benchmarks/FugueView
 Sources/FugueLanguage
 Contracts/FugueLanguage.swift
 Tests/FugueLanguageTests
+Sources/FugueUI
+Contracts/FugueUI.swift
+Tests/FugueUITests
+Apps/MDView
+Tests/MDViewTests

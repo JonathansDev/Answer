@@ -2,6 +2,9 @@
 public final class CommandRegistry {
     var commands: [String: Command] = [:]
     var retired: [String: String] = [:]
+    /// Retired names whose command was unregistered, with its name. They run nothing and are free to take, and
+    /// come back when that name is retired in turn, which is how a command is renamed a second time.
+    private var orphaned: [String: String] = [:]
     var recentCommands: [String] = []
 
     /// The language of every index made from now on; English at first. The app sets it when it starts and
@@ -22,9 +25,13 @@ public final class CommandRegistry {
 
     public func unregister(_ name: String) {
         if commands.removeValue(forKey: name) != nil {
-            retired = retired.filter { $0.value != name }
+            for (oldName, newName) in retired where newName == name {
+                retired.removeValue(forKey: oldName)
+                orphaned[oldName] = name
+            }
         } else {
             retired.removeValue(forKey: name)
+            orphaned.removeValue(forKey: name)
         }
     }
 
@@ -40,6 +47,12 @@ public final class CommandRegistry {
             throw .duplicateName(oldName)
         }
         retired[oldName] = newName
+        orphaned.removeValue(forKey: oldName)
+        // The command `oldName` named has a new name now, so what pointed to it points there.
+        for (olderName, gone) in orphaned where gone == oldName {
+            orphaned.removeValue(forKey: olderName)
+            retired[olderName] = newName
+        }
     }
 
     /// Every command, retired names included, in order of name.
@@ -124,7 +137,8 @@ public final class CommandRegistry {
         guard let parsed = CommandName(command.name) else {
             throw .invalidName(command.name)
         }
-        if !allowReservedOwner, expectedOwner.hasPrefix("Fugue") {
+        // Whatever its capitals: "fugueText" reads like Fugue's own in a list.
+        if !allowReservedOwner, expectedOwner.lowercased().hasPrefix("fugue") {
             throw .reservedOwner(expectedOwner)
         }
         guard parsed.owner == expectedOwner else {
@@ -134,5 +148,6 @@ public final class CommandRegistry {
             throw .duplicateName(command.name)
         }
         commands[command.name] = command
+        orphaned.removeValue(forKey: command.name)
     }
 }

@@ -8,7 +8,7 @@ struct ViewStage {
 
     init(_ view: NSView) {
         _ = NSApplication.shared
-        if let window = view.window {
+        if let window = unsafe view.window {
             self.window = window
             isOwn = false
         } else {
@@ -145,7 +145,7 @@ private struct ViewPlayer {
     private func target(at point: ViewPoint) -> NSView {
         let location = inWindow(point)
         // `hitTest` takes a point of the superview.
-        let above = view.superview?.convert(location, from: nil) ?? location
+        let above = unsafe view.superview?.convert(location, from: nil) ?? location
         return view.hitTest(above) ?? view
     }
 
