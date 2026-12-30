@@ -32,7 +32,7 @@ final class SystemConverter {
         else { return nil }
         let open = unsafe unsafeBitCast(openSymbol, to: Open.self)
         // `iconv_open` answers -1, not nil, when it fails.
-        guard let opened = unsafe open(target, source), unsafe Int(bitPattern: opened) != -1 else { return nil }
+        guard let opened = unsafe open(target, source), Int(bitPattern: opened) != -1 else { return nil }
         unsafe descriptor = opened
         unsafe function = unsafeBitCast(convertSymbol, to: Convert.self)
         unsafe closer = unsafeBitCast(closeSymbol, to: Close.self)

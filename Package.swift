@@ -33,7 +33,7 @@ let package = Package(
         ),
         .target(name: "FugueFiles", swiftSettings: settings),
         .target(name: "FugueLanguage", dependencies: ["FugueText"], swiftSettings: settings),
-        .target(name: "FugueView", dependencies: ["FugueLanguage", "FugueText"], swiftSettings: settings),
+        .target(name: "FugueView", dependencies: ["FugueCommands", "FugueLanguage", "FugueText"], swiftSettings: settings),
         .executableTarget(name: "FugueCI", swiftSettings: settings),
         .executableTarget(
             name: "FugueCommandsBenchmarks",

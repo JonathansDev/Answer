@@ -226,7 +226,7 @@ struct DiskFiles: Sendable {
         guard source >= 0 else { throw Self.failure(errno) }
         defer { _ = Darwin.close(source) }
         let what = copyfile_flags_t(COPYFILE_ACL | COPYFILE_STAT | COPYFILE_XATTR)
-        guard unsafe fcopyfile(source, descriptor, nil, what) == 0 else { throw Self.failure(errno) }
+        guard fcopyfile(source, descriptor, nil, what) == 0 else { throw Self.failure(errno) }
 
         try check(.setDates, path)
         // Access date left alone, modification date now.
