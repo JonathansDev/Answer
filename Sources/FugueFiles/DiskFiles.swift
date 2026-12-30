@@ -1,10 +1,11 @@
+import CryptoKit
 import Darwin
 import Foundation
 
 /// A step on the disk that a test can make fail.
 enum FileStep: CaseIterable, Sendable {
     case openForReading, read
-    case lookUp, create, write, copyMetadata, setDates, flushFile, close, lookAgain, swap, flushFolder
+    case lookUp, create, write, copyMetadata, setDates, flushFile, close, lookAgain, swap, swapBack, flushFolder
 }
 
 /// Reading and atomic replacing. Every call into the C library about files is here.
@@ -12,9 +13,11 @@ struct DiskFiles: Sendable {
     /// Asked before each step, with the path the step is about. A number is the error the step then fails with.
     private let inject: @Sendable (FileStep, String) -> Int32?
 
+    private let byteLimit: Int
     private static let chunk = 1 << 20
 
-    init(inject: @escaping @Sendable (FileStep, String) -> Int32? = { _, _ in nil }) {
+    init(byteLimit: Int = 512 << 20, inject: @escaping @Sendable (FileStep, String) -> Int32? = { _, _ in nil }) {
+        self.byteLimit = byteLimit
         self.inject = inject
     }
 
@@ -59,8 +62,8 @@ struct DiskFiles: Sendable {
 
     // MARK: Reading
 
-    /// The whole file and its stamp. A file written to while being read is read again; if it keeps changing,
-    /// the stamp is the one from before reading, so that saving over the later content is refused.
+    /// The whole file and its stamp. A file written to while being read is read again, and refused if it keeps
+    /// changing: half a file must never be taken for all of it.
     func read(_ path: String) throws(FileFailure) -> (bytes: Data, stamp: FileStamp) {
         try check(.openForReading, path)
         // Not blocking, so that a pipe is refused and not waited for.
@@ -71,6 +74,7 @@ struct DiskFiles: Sendable {
         while true {
             let before = try status(of: descriptor)
             guard before.st_mode & S_IFMT == S_IFREG else { throw .notAFile }
+            guard before.st_size <= byteLimit else { throw .tooLarge(Int64(before.st_size)) }
             guard lseek(descriptor, 0, SEEK_SET) == 0 else { throw Self.failure(errno) }
             var bytes = Data()
             var buffer = [UInt8](repeating: 0, count: Self.chunk)
@@ -88,18 +92,38 @@ struct DiskFiles: Sendable {
             let stamp = Self.stamp(before)
             attempts += 1
             if try Self.stamp(status(of: descriptor)) == stamp && bytes.count == Int(stamp.size) {
-                return (bytes, stamp)
+                return (bytes, Self.with(Self.digest(of: bytes), stamp))
             }
-            if attempts == 5 { return (bytes, stamp) }
+            if attempts == 5 { throw .beingWritten }
         }
+    }
+
+    private static func digest(of bytes: Data) -> [UInt8] { Array(SHA256.hash(data: bytes)) }
+
+    private static func with(_ digest: [UInt8], _ stamp: FileStamp) -> FileStamp {
+        FileStamp(size: stamp.size, modified: stamp.modified, fileNumber: stamp.fileNumber, digest: digest)
+    }
+
+    /// Whether the file is the one expected, by its content too. A file that cannot be read is not.
+    private func holds(_ path: String, _ expected: FileStamp) -> Bool {
+        guard let found = try? read(path).stamp, found == expected else { return false }
+        return expected.digest.isEmpty || found.digest == expected.digest
+    }
+
+    /// With the stamp of what is there now, so that the app can save over it when the person says so.
+    private func changed(_ path: String, _ stamp: FileStamp) -> FileFailure {
+        .changedOnDisk((try? read(path).stamp) ?? stamp)
     }
 
     // MARK: Replacing
 
-    func replace(_ path: String, with bytes: Data, expecting: FileStamp?) throws(FileFailure) -> FileStamp {
+    /// `encoding` is a coder's name.
+    func replace(
+        _ path: String, with bytes: Data, encoding: String, expecting: FileStamp?
+    ) throws(FileFailure) -> FileStamp {
         try check(.lookUp, path)
         let old = try look(at: path)
-        try compare(old, with: expecting)
+        try compare(old, at: path, with: expecting)
         if let old {
             let locks = UInt32(UF_IMMUTABLE) | UInt32(UF_APPEND) | UInt32(SF_IMMUTABLE) | UInt32(SF_APPEND)
             guard old.st_flags & locks == 0 else { throw .notPermitted }
@@ -108,7 +132,8 @@ struct DiskFiles: Sendable {
         }
 
         let parent = URL(filePath: path).deletingLastPathComponent()
-        let place = temporaryPlace(for: parent)
+        // A new file is made where it will stand, so that it gets the access rules the folder hands down.
+        let place = old == nil ? (folder: parent.path(percentEncoded: false), isOwn: false) : temporaryPlace(for: parent)
         let temporary = URL(filePath: place.folder, directoryHint: .isDirectory)
             .appending(path: ".fugue-save-\(UUID().uuidString)", directoryHint: .notDirectory)
             .path(percentEncoded: false)
@@ -119,13 +144,14 @@ struct DiskFiles: Sendable {
             if place.isOwn { _ = unsafe rmdir(place.folder) }
         }
 
-        let stamp = try writeTemporary(temporary, bytes: bytes, original: old == nil ? nil : path, parent: parent)
+        let stamp = try writeTemporary(
+            temporary, bytes: bytes, encoding: encoding, original: old == nil ? nil : path, parent: parent)
 
         try check(.lookAgain, path)
-        try compare(look(at: path), with: expecting)
+        try compare(look(at: path), at: path, with: expecting)
         try check(.swap, path)
         if let expecting {
-            try exchange(temporary, path, expecting: expecting, keepsTemporary: &keepsTemporary)
+            try exchange(temporary, path, mine: stamp, expecting: expecting, keepsTemporary: &keepsTemporary)
         } else {
             try moveToNewName(temporary, path)
         }
@@ -133,13 +159,13 @@ struct DiskFiles: Sendable {
         return stamp
     }
 
-    private func compare(_ found: stat?, with expected: FileStamp?) throws(FileFailure) {
+    private func compare(_ found: stat?, at path: String, with expected: FileStamp?) throws(FileFailure) {
         guard let found else {
             if expected != nil { throw .notFound }
             return
         }
         guard found.st_mode & S_IFMT == S_IFREG || found.st_mode & S_IFMT == S_IFLNK else { throw .notAFile }
-        if Self.stamp(found) != expected { throw .changedOnDisk(Self.stamp(found)) }
+        if Self.stamp(found) != expected { throw changed(path, Self.stamp(found)) }
     }
 
     /// A folder for the temporary file on the target's volume. The system's own place for such files is used
@@ -162,7 +188,7 @@ struct DiskFiles: Sendable {
 
     /// Make the new file under its temporary name, complete and on the disk. Gives its stamp.
     private func writeTemporary(
-        _ temporary: String, bytes: Data, original: String?, parent: URL
+        _ temporary: String, bytes: Data, encoding: String, original: String?, parent: URL
     ) throws(FileFailure) -> FileStamp {
         // A new file gets the permissions this process gives new files, found by making an empty one.
         var newMode: mode_t = 0o600
@@ -198,7 +224,7 @@ struct DiskFiles: Sendable {
         }
 
         if let original {
-            try copyMetadata(from: original, to: descriptor, path: temporary)
+            try copyMetadata(from: original, to: descriptor, path: temporary, encoding: encoding)
         } else {
             var folder = stat()
             // The folder's group, as for a file made in it. Not being allowed to is not a failure.
@@ -215,18 +241,23 @@ struct DiskFiles: Sendable {
         guard Darwin.close(descriptor) == 0 else { throw Self.failure(errno) }
 
         guard let info = try look(at: temporary) else { throw .notFound }
-        return Self.stamp(info)
+        return Self.with(Self.digest(of: bytes), Self.stamp(info))
     }
 
     /// Permissions, owner, flags, extended attributes (tags among them) and access list; the creation date;
     /// the modification date of now.
-    private func copyMetadata(from original: String, to descriptor: Int32, path: String) throws(FileFailure) {
+    private func copyMetadata(
+        from original: String, to descriptor: Int32, path: String, encoding: String
+    ) throws(FileFailure) {
         try check(.copyMetadata, path)
         let source = unsafe open(original, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard source >= 0 else { throw Self.failure(errno) }
         defer { _ = Darwin.close(source) }
         let what = copyfile_flags_t(COPYFILE_ACL | COPYFILE_STAT | COPYFILE_XATTR)
         guard fcopyfile(source, descriptor, nil, what) == 0 else { throw Self.failure(errno) }
+        try copyAccessList(from: source, to: descriptor)
+        try keepGroup(of: source, on: descriptor)
+        try dropEncodingNote(on: descriptor, unlessFor: encoding)
 
         try check(.setDates, path)
         // Access date left alone, modification date now.
@@ -242,24 +273,79 @@ struct DiskFiles: Sendable {
         }
     }
 
+    /// The access list whole. `fcopyfile` is thought to leave out the entries a folder handed down.
+    private func copyAccessList(from source: Int32, to descriptor: Int32) throws(FileFailure) {
+        // No list answers nil; an empty one then takes away what the temporary folder may have handed down.
+        guard let list = unsafe acl_get_fd_np(source, ACL_TYPE_EXTENDED) ?? acl_init(0) else { return }
+        defer { _ = unsafe acl_free(UnsafeMutableRawPointer(list)) }
+        guard unsafe acl_set_fd_np(descriptor, list, ACL_TYPE_EXTENDED) != 0 else { return }
+        // A volume without access lists has none to keep.
+        guard errno == ENOTSUP || errno == EINVAL else { throw Self.failure(errno) }
+    }
+
+    /// Where the file cannot have its group back, the group it got instead must not read what it could not before.
+    private func keepGroup(of source: Int32, on descriptor: Int32) throws(FileFailure) {
+        let old = try status(of: source)
+        if try status(of: descriptor).st_gid == old.st_gid { return }
+        if fchown(descriptor, uid_t.max, old.st_gid) == 0 {
+            // Changing the group may have taken mode bits away.
+            guard fchmod(descriptor, old.st_mode & 0o7777) == 0 else { throw Self.failure(errno) }
+            return
+        }
+        guard fchmod(descriptor, old.st_mode & 0o7707) == 0 else { throw Self.failure(errno) }
+    }
+
+    /// TextEdit and others note a file's encoding beside it and believe the note, so one that has become wrong goes.
+    private func dropEncodingNote(on descriptor: Int32, unlessFor encoding: String) throws(FileFailure) {
+        let key = "com.apple.TextEncoding"
+        var buffer = [UInt8](repeating: 0, count: 256)
+        let count = unsafe fgetxattr(descriptor, key, &buffer, buffer.count, 0, 0)
+        if count < 0, errno == ENOATTR || errno == ENOTSUP { return }
+        // Such as `big5;2563`: a name, then a number. One too long to read is not one of ours.
+        let note = String(decoding: buffer[..<max(0, count)].prefix { $0 != 0x3B }, as: UTF8.self).lowercased()
+        let name = encoding.lowercased()
+        if note == name || (note == "utf-16" && name.hasPrefix("utf-16")) || (note == "cp950" && name == "big5") { return }
+        guard unsafe fremovexattr(descriptor, key, 0) == 0 || errno == ENOATTR else { throw Self.failure(errno) }
+    }
+
     /// Put the temporary file in the old one's place in one step, and see that what left was the file that was
-    /// expected: a write between the last look and the swap is put back.
+    /// expected: a write between the last look and the swap is put back. `mine` is the temporary file's stamp.
     private func exchange(
-        _ temporary: String, _ path: String, expecting: FileStamp, keepsTemporary: inout Bool
+        _ temporary: String, _ path: String, mine: FileStamp, expecting: FileStamp, keepsTemporary: inout Bool
     ) throws(FileFailure) {
         if unsafe renamex_np(temporary, path, UInt32(RENAME_SWAP)) == 0 {
-            var info = stat()
-            let found = unsafe lstat(temporary, &info) == 0 ? Self.stamp(info) : nil
-            if found == expecting { return }
-            guard unsafe renamex_np(temporary, path, UInt32(RENAME_SWAP)) == 0 else {
-                keepsTemporary = true
-                throw Self.failure(errno)
+            if holds(temporary, expecting) { return }
+            keepsTemporary = true
+            guard inject(.swapBack, path) == nil, unsafe renamex_np(temporary, path, UInt32(RENAME_SWAP)) == 0 else {
+                throw .otherVersionKept(keepVisibly(temporary, beside: path), isSaved: true)
             }
-            throw .changedOnDisk(found ?? expecting)
+            // Normally the new text is back under the temporary name; else somebody wrote once more, over it.
+            guard holds(temporary, mine) else {
+                throw .otherVersionKept(keepVisibly(temporary, beside: path), isSaved: false)
+            }
+            keepsTemporary = false
+            throw changed(path, expecting)
         }
         guard errno == ENOTSUP || errno == EINVAL else { throw Self.failure(errno) }
-        // The volume cannot swap. Renaming over the old file is atomic too.
+        // The volume cannot swap. Renaming over the old file is atomic too, but a write between this look and the
+        // renaming is lost.
+        guard holds(path, expecting) else { throw changed(path, expecting) }
         guard unsafe rename(temporary, path) == 0 else { throw Self.failure(errno) }
+    }
+
+    /// Give a file that is nowhere else a name the person can see, next to theirs. Where that fails it stays.
+    private func keepVisibly(_ temporary: String, beside path: String) -> URL {
+        let original = URL(filePath: path)
+        let ending = original.pathExtension.isEmpty ? "" : ".\(original.pathExtension)"
+        let name = original.deletingPathExtension().lastPathComponent
+        for number in 1...100 {
+            let mark = number == 1 ? "other version" : "other version \(number)"
+            let kept = original.deletingLastPathComponent()
+                .appending(path: "\(name) (\(mark))\(ending)", directoryHint: .notDirectory)
+            if unsafe renamex_np(temporary, kept.path(percentEncoded: false), UInt32(RENAME_EXCL)) == 0 { return kept }
+            if errno != EEXIST { break }
+        }
+        return URL(filePath: temporary)
     }
 
     private func moveToNewName(_ temporary: String, _ path: String) throws(FileFailure) {
@@ -267,11 +353,11 @@ struct DiskFiles: Sendable {
         var number = errno
         if number == ENOTSUP || number == EINVAL {
             // The volume cannot refuse an existing name itself.
-            try compare(look(at: path), with: nil)
+            try compare(look(at: path), at: path, with: nil)
             if unsafe rename(temporary, path) == 0 { return }
             number = errno
         }
-        if number == EEXIST { try compare(look(at: path), with: nil) }
+        if number == EEXIST { try compare(look(at: path), at: path, with: nil) }
         throw Self.failure(number)
     }
 
@@ -314,9 +400,10 @@ struct DiskFiles: Sendable {
     }
 
     private static func stamp(_ info: stat) -> FileStamp {
-        FileStamp(
-            size: Int64(info.st_size),
-            modified: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec),
+        // A server may report a time that does not fit; what is left of it still tells states apart.
+        let seconds = Int64(info.st_mtimespec.tv_sec).multipliedReportingOverflow(by: 1_000_000_000).partialValue
+        return FileStamp(
+            size: Int64(info.st_size), modified: seconds &+ Int64(info.st_mtimespec.tv_nsec),
             fileNumber: UInt64(info.st_ino))
     }
 }

@@ -249,6 +249,126 @@ struct TextFilesTests {
         #expect(try folder.names() == ["a"])
     }
 
+    /// The same size and time as before: only the content tells.
+    @Test func aChangeThatSizeAndTimeHideIsSeen() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "one")
+        let opened = try await files.open(file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.write(contentsOf: Data("two".utf8))
+        try handle.close()
+        let disk = try await files.open(file).stamp
+        let hidden = FileStamp(
+            size: disk.size, modified: disk.modified, fileNumber: disk.fileNumber, digest: opened.stamp.digest)
+        #expect(hidden == disk)
+        #expect(disk.digest != opened.stamp.digest)
+        await #expect(throws: FileFailure.self) {
+            try await files.save("mine", to: file, encoding: .utf8, replacing: hidden)
+        }
+        #expect(try content(file) == "two")
+        #expect(try folder.names() == ["a"])
+    }
+
+    @Test func aFileThatNeverRestsIsNotOpenedHalf() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "old")
+        let restless = TextFiles { now, _ in
+            guard now == .read, let handle = try? FileHandle(forWritingTo: file) else { return nil }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data("more".utf8))
+            try? handle.close()
+            return nil
+        }
+        await #expect(throws: FileFailure.beingWritten) { try await restless.open(file) }
+    }
+
+    /// When the other program's text cannot be put back, it gets a name next to the file.
+    @Test func textThatCannotBePutBackIsKeptInSight() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a.txt", "old")
+        let opened = try await files.open(file)
+        let meddling = TextFiles { now, _ in
+            if now == .swap { try? Data("somebody else".utf8).write(to: file) }
+            return now == .swapBack ? EIO : nil
+        }
+        do {
+            try await meddling.save("mine", to: file, encoding: .utf8, replacing: opened.stamp)
+            Issue.record("The other text was not noticed.")
+        } catch FileFailure.otherVersionKept(let kept, let isSaved) {
+            #expect(isSaved)
+            #expect(try content(file) == "mine")
+            #expect(try content(kept) == "somebody else")
+            #expect(try folder.names() == ["a (other version).txt", "a.txt"])
+        }
+    }
+
+    @Test func aFileOverTheLimitIsRefused() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "12345")
+        await #expect(throws: FileFailure.tooLarge(5)) { try await TextFiles(byteLimit: 4).open(file) }
+        #expect(try await TextFiles(byteLimit: 5).open(file).text == "12345")
+    }
+
+    @Test func aLinkTellsWhereItLeads() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "old")
+        let link = try folder.file("b")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        #expect(try await files.open(link).location.lastPathComponent == "a")
+    }
+
+    /// TextEdit believes this note, so a wrong one makes the text unreadable there.
+    @Test(arguments: [("UTF-8", false), ("Big5", true)])
+    func aNoteOfAnotherEncodingGoes(name: String, isKept: Bool) async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "old")
+        let key = "com.apple.TextEncoding"
+        let note = Array("big5;2563".utf8)
+        try #require(unsafe setxattr(file.path, key, note, note.count, 0, 0) == 0)
+        let opened = try await files.open(file)
+        try await files.save("new", to: file, encoding: FileEncoding(name: name), replacing: opened.stamp)
+        #expect((unsafe getxattr(file.path, key, nil, 0, 0, 0) == note.count) == isKept)
+    }
+
+    /// The rules a folder hands down stay on a file that is saved, and reach one that is made there.
+    @Test func accessRulesOfTheFolderHold() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let inside = try folder.file("inner")
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
+        try run("/bin/chmod", "+a", "everyone deny execute,file_inherit", inside.path)
+        let file = inside.appending(path: "a")
+        try Data("old".utf8).write(to: file)
+        let before = try run("/bin/ls", "-le", file.path)
+        try #require(before.contains("inherited"))
+        let opened = try await files.open(file)
+        try await files.save("new", to: file, encoding: .utf8, replacing: opened.stamp)
+        #expect(try run("/bin/ls", "-le", file.path).contains("everyone inherited deny execute"))
+        let made = inside.appending(path: "b")
+        try await files.save("new", to: made, encoding: .utf8, replacing: nil)
+        #expect(try run("/bin/ls", "-le", made.path).contains("everyone inherited deny execute"))
+    }
+
+    @discardableResult
+    private func run(_ tool: String, _ arguments: String...) throws -> String {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(filePath: tool)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        try process.run()
+        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        return String(decoding: output, as: UTF8.self)
+    }
+
     @Test func aLargeFileComesBackWhole() async throws {
         let folder = try Folder()
         defer { folder.remove() }

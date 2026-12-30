@@ -156,6 +156,8 @@ public struct FileCoders: Sendable {
     /// Read bytes whose encoding is not known: a byte order mark decides; without one, the first coder that
     /// reads every byte, but never UTF-16, which reads nearly anything. Nil when none does.
     public func decode(_ bytes: Data) -> (text: String, encoding: FileEncoding)? {
+        // The mark of UTF-32, which starts like that of UTF-16.
+        if bytes.starts(with: [0xFF, 0xFE, 0, 0]) { return nil }
         // The longest mark that fits, so that a short mark does not hide a longer one that starts the same way.
         var marked: (any TextCoder)?
         for coder in coders where !coder.byteOrderMark.isEmpty && bytes.starts(with: coder.byteOrderMark) {
