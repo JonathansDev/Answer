@@ -1,6 +1,7 @@
 // What FugueCheck offers to tests. Declarations only: the rule tests compile against this file, and
 // the module must offer the same names with the behaviour the comments and the spec describe.
 
+import AppKit
 import Foundation
 
 private func contractOnly() -> Never { fatalError("This is a contract, not the module.") }
@@ -388,3 +389,179 @@ public func ruleLine(testName: String) -> String? { contractOnly() }
 /// failed `#expect`, does not turn CI red, and neither does a run where the check passes. The log gets
 /// one line: "Known issue: <todo> <reason>".
 public func knownIssue(_ todo: String, _ reason: String, _ body: () throws -> Void) { contractOnly() }
+
+// MARK: Screens
+
+/// What a picture or a recorded operation could not do.
+public enum ScreenError: Error, Hashable, Sendable {
+    /// The view has no size, or a picture of this size cannot be made.
+    case noPicture(String)
+    case unreadable(String)
+    case unwritable(String)
+    /// The step at this index, counted from 0, calls the input method and the focused view takes no text.
+    case noTextInput(step: Int)
+    /// The system made no event for the step at this index.
+    case noEvent(step: Int)
+}
+
+public enum ScreenAppearance: String, Hashable, Sendable, CaseIterable {
+    case light, dark
+}
+
+/// Pixels in sRGB, four bytes each (red, green, blue, alpha, premultiplied), rows from the top.
+public struct Picture: Hashable, Sendable {
+    public let width: Int
+    public let height: Int
+    public let pixels: [UInt8]
+
+    /// Nil unless both sides are positive and `pixels` holds exactly `width * height * 4` bytes.
+    public init?(width: Int, height: Int, pixels: [UInt8]) { contractOnly() }
+
+    /// The view and what is in it, drawn offscreen at `scale` pixels to the point, whatever screen there is.
+    @MainActor
+    public static func of(_ view: NSView, scale: Int = 2, appearance: ScreenAppearance = .light) throws -> Picture {
+        contractOnly()
+    }
+
+    /// Reads a PNG file.
+    public init(contentsOf url: URL) throws { contractOnly() }
+    /// Writes a PNG file, over one that is there.
+    public func write(to url: URL) throws { contractOnly() }
+}
+
+/// How much two pictures may differ and still be the same.
+public struct PictureTolerance: Hashable, Sendable {
+    /// How far a channel, 0 to 255, may lie outside what stands around the same place in the other picture.
+    public var channel: Int
+    /// How many pixels around a place count as "around" it.
+    public var reach: Int
+    /// How many pixels may differ.
+    public var pixels: Int
+
+    public init(channel: Int = 24, reach: Int = 1, pixels: Int = 2) {
+        self.channel = channel
+        self.reach = reach
+        self.pixels = pixels
+    }
+}
+
+public struct PictureDifference: Hashable, Sendable {
+    public let sizeDiffers: Bool
+    /// Pixels that differ; all of the larger picture's when the sizes differ.
+    public let differingPixels: Int
+    public let matches: Bool
+    /// The found picture faded, with the differing pixels in magenta. Nil when the pictures match
+    /// or their sizes differ.
+    public let marked: Picture?
+}
+
+/// A pixel differs when, in either direction, a channel of it lies outside the lowest and highest value of
+/// that channel around the same place in the other picture, by more than the tolerance.
+public func comparePictures(
+    expected: Picture, found: Picture, tolerance: PictureTolerance = PictureTolerance()
+) -> PictureDifference { contractOnly() }
+
+public enum PictureCheck: Hashable, Sendable {
+    case matched
+    /// The files written: found, expected and, for pictures of one size, marked.
+    case different(pixels: Int, files: [URL])
+    /// There is no reference yet; the file written is the one to look at and keep.
+    case missing(found: URL)
+}
+
+/// Reference pictures, one folder for each macOS generation:
+/// `<references>/macOS-<major>/<name>.<appearance>.png`. A check never writes there. What it found goes to
+/// `<output>/macOS-<major>/` under the reference's own file name.
+public struct ReferencePictures: Sendable {
+    /// `output` defaults to the folder the variable `FUGUE_PICTURES` names, or one among the temporary files.
+    /// `generation` defaults to the major version of the macOS running.
+    public init(references: URL, output: URL? = nil, generation: Int? = nil) { contractOnly() }
+
+    public func check(
+        _ picture: Picture, name: String, appearance: ScreenAppearance = .light,
+        tolerance: PictureTolerance = PictureTolerance()
+    ) throws -> PictureCheck { contractOnly() }
+}
+
+/// What the main thread has to do when the key arrives.
+public enum MainThreadLoad: Hashable, Sendable {
+    case idle
+    /// Work of this length stands in the main queue ahead of every key.
+    case busy(Duration)
+}
+
+public enum FrameDrawing: Hashable, Sendable {
+    /// What the key marked as needing display is drawn and handed to the system, in an offscreen window.
+    case changes
+    /// The whole view is drawn into a bitmap: an upper bound.
+    case wholeView
+}
+
+/// The time from a key to the finished frame of `view`: 4 rounds of `runs` keys, judged as `measureTime`
+/// judges. The result's input ends with what the main thread was doing. Compositing, the screen's refresh
+/// and the way of a real key to the app are not in the time.
+@MainActor
+public func measureFrame(
+    rule: String, what: String, input: String, view: NSView, load: MainThreadLoad = .idle,
+    drawing: FrameDrawing = .changes, target: Double = 8, runs: Int = 100, warmUps: Int = 10,
+    previous: Double? = nil, attempt: Int = runAttempt(), key: @escaping @MainActor () -> Void
+) async -> MeasuredResult { contractOnly() }
+
+public enum ViewModifier: String, Hashable, Sendable, Codable, CaseIterable {
+    case shift, control, option, command
+}
+
+/// A point of the played view, in points from its top left corner.
+public struct ViewPoint: Hashable, Sendable, Codable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+/// One thing a person or an input method does to a view.
+public enum ViewStep: Hashable, Sendable, Codable {
+    case key(characters: String, unmodified: String, code: UInt16, modifiers: [ViewModifier])
+    /// `count` presses in a row: 2 is a double click.
+    case click(ViewPoint, count: Int, modifiers: [ViewModifier])
+    case drag(from: ViewPoint, to: ViewPoint, modifiers: [ViewModifier])
+    /// Pixels of a trackpad; a positive `down` moves towards the end.
+    case scroll(ViewPoint, down: Int, right: Int)
+    /// An input method shows text being composed; `selected` counts UTF-16 units inside it.
+    case mark(String, selected: Range<Int>)
+    /// An input method or the keyboard puts text in.
+    case insert(String)
+    case unmark
+    /// A standard action by its selector, such as "insertNewline:".
+    case command(String)
+}
+
+public struct ViewScript: Hashable, Sendable, Codable {
+    public var width: Double
+    public var height: Double
+    public var steps: [ViewStep]
+
+    public init(width: Double = 400, height: Double = 300, _ steps: [ViewStep]) {
+        self.width = width
+        self.height = height
+        self.steps = steps
+    }
+
+    /// Deterministic JSON, the form a failing script is kept in.
+    public func encoded() throws -> Data { contractOnly() }
+    public init(decoding data: Data) throws { contractOnly() }
+}
+
+/// Smaller versions of a script, the smallest first: steps left out, then single steps made simpler.
+public func shrunkViewScripts(_ script: ViewScript) -> [ViewScript] { contractOnly() }
+
+/// Plays a script on a view of the script's size, which is given the focus first. Events go to the view
+/// itself, so menus and their key equivalents are not passed through. `afterStep` gets the index of each
+/// step played and throws to stop, such as a `ScriptMismatch`.
+@MainActor
+public func play(_ script: ViewScript, on view: NSView, afterStep: (Int) throws -> Void = { _ in }) throws {
+    contractOnly()
+}

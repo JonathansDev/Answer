@@ -6,6 +6,8 @@ import Foundation
 enum FileStep: CaseIterable, Sendable {
     case openForReading, read
     case lookUp, create, write, copyMetadata, setDates, flushFile, close, lookAgain, swap, swapBack, flushFolder
+    /// A number here makes the volume answer that it cannot exchange two files or refuse a taken name.
+    case askToSwap
 }
 
 /// Reading and atomic replacing. Every call into the C library about files is here.
@@ -63,8 +65,9 @@ struct DiskFiles: Sendable {
     // MARK: Reading
 
     /// The whole file and its stamp. A file written to while being read is read again, and refused if it keeps
-    /// changing: half a file must never be taken for all of it.
-    func read(_ path: String) throws(FileFailure) -> (bytes: Data, stamp: FileStamp) {
+    /// changing: half a file must never be taken for all of it. `limit` replaces the limit of opening, for a save
+    /// that looks at what it is about to replace.
+    func read(_ path: String, limit: Int? = nil) throws(FileFailure) -> (bytes: Data, stamp: FileStamp) {
         try check(.openForReading, path)
         // Not blocking, so that a pipe is refused and not waited for.
         let descriptor = unsafe open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
@@ -74,7 +77,7 @@ struct DiskFiles: Sendable {
         while true {
             let before = try status(of: descriptor)
             guard before.st_mode & S_IFMT == S_IFREG else { throw .notAFile }
-            guard before.st_size <= byteLimit else { throw .tooLarge(Int64(before.st_size)) }
+            guard before.st_size <= limit ?? byteLimit else { throw .tooLarge(Int64(before.st_size)) }
             guard lseek(descriptor, 0, SEEK_SET) == 0 else { throw Self.failure(errno) }
             var bytes = Data()
             var buffer = [UInt8](repeating: 0, count: Self.chunk)
@@ -106,13 +109,14 @@ struct DiskFiles: Sendable {
 
     /// Whether the file is the one expected, by its content too. A file that cannot be read is not.
     private func holds(_ path: String, _ expected: FileStamp) -> Bool {
-        guard let found = try? read(path).stamp, found == expected else { return false }
+        // A file of another size is not the one, however large.
+        guard let found = try? read(path, limit: Int(expected.size)).stamp, found == expected else { return false }
         return expected.digest.isEmpty || found.digest == expected.digest
     }
 
     /// With the stamp of what is there now, so that the app can save over it when the person says so.
     private func changed(_ path: String, _ stamp: FileStamp) -> FileFailure {
-        .changedOnDisk((try? read(path).stamp) ?? stamp)
+        .changedOnDisk((try? read(path, limit: max(byteLimit, Int(stamp.size))).stamp) ?? stamp)
     }
 
     // MARK: Replacing
@@ -149,6 +153,8 @@ struct DiskFiles: Sendable {
 
         try check(.lookAgain, path)
         try compare(look(at: path), at: path, with: expecting)
+        // Size and time can hide a change, so the content is compared before anything is exchanged.
+        if let expecting, !holds(path, expecting) { throw changed(path, expecting) }
         try check(.swap, path)
         if let expecting {
             try exchange(temporary, path, mine: stamp, expecting: expecting, keepsTemporary: &keepsTemporary)
@@ -313,7 +319,8 @@ struct DiskFiles: Sendable {
     private func exchange(
         _ temporary: String, _ path: String, mine: FileStamp, expecting: FileStamp, keepsTemporary: inout Bool
     ) throws(FileFailure) {
-        if unsafe renamex_np(temporary, path, UInt32(RENAME_SWAP)) == 0 {
+        let refusal = inject(.askToSwap, path)
+        if refusal == nil, unsafe renamex_np(temporary, path, UInt32(RENAME_SWAP)) == 0 {
             if holds(temporary, expecting) { return }
             keepsTemporary = true
             guard inject(.swapBack, path) == nil, unsafe renamex_np(temporary, path, UInt32(RENAME_SWAP)) == 0 else {
@@ -326,7 +333,8 @@ struct DiskFiles: Sendable {
             keepsTemporary = false
             throw changed(path, expecting)
         }
-        guard errno == ENOTSUP || errno == EINVAL else { throw Self.failure(errno) }
+        let number = refusal ?? errno
+        guard number == ENOTSUP || number == EINVAL else { throw Self.failure(number) }
         // The volume cannot swap. Renaming over the old file is atomic too, but a write between this look and the
         // renaming is lost.
         guard holds(path, expecting) else { throw changed(path, expecting) }
@@ -340,8 +348,11 @@ struct DiskFiles: Sendable {
         let name = original.deletingPathExtension().lastPathComponent
         for number in 1...100 {
             let mark = number == 1 ? "other version" : "other version \(number)"
-            let kept = original.deletingLastPathComponent()
-                .appending(path: "\(name) (\(mark))\(ending)", directoryHint: .notDirectory)
+            let suffix = " (\(mark))\(ending)"
+            // The person's name may already be as long as a name can be.
+            var short = name
+            while !short.isEmpty, short.utf8.count + suffix.utf8.count > Int(NAME_MAX) { short.removeLast() }
+            let kept = original.deletingLastPathComponent().appending(path: short + suffix, directoryHint: .notDirectory)
             if unsafe renamex_np(temporary, kept.path(percentEncoded: false), UInt32(RENAME_EXCL)) == 0 { return kept }
             if errno != EEXIST { break }
         }
@@ -349,8 +360,9 @@ struct DiskFiles: Sendable {
     }
 
     private func moveToNewName(_ temporary: String, _ path: String) throws(FileFailure) {
-        if unsafe renamex_np(temporary, path, UInt32(RENAME_EXCL)) == 0 { return }
-        var number = errno
+        let refusal = inject(.askToSwap, path)
+        if refusal == nil, unsafe renamex_np(temporary, path, UInt32(RENAME_EXCL)) == 0 { return }
+        var number = refusal ?? errno
         if number == ENOTSUP || number == EINVAL {
             // The volume cannot refuse an existing name itself.
             try compare(look(at: path), at: path, with: nil)

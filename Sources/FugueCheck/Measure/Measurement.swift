@@ -153,7 +153,8 @@ public func runAttempt(environment: [String: String] = ProcessInfo.processInfo.e
 }
 
 /// Runs `body` in 4 rounds of `runs` counted runs each, with `warmUps` uncounted runs before the first
-/// round, and takes each round's 99th percentile.
+/// round, and takes each round's 99th percentile. Beside it stands on standard error, for comparison only, the
+/// same figure in processor time of this thread, which leaves out the time when a busy Mac ran something else.
 public func measureTime(
     rule: String, what: String, input: String, target: Double,
     runs: Int, warmUps: Int, previous: Double? = nil, attempt: Int = runAttempt(),
@@ -168,22 +169,32 @@ public func measureTime(
     let clock = ContinuousClock()
     var rounds: [Double] = []
     rounds.reserveCapacity(timeMeasurementRoundCount)
+    var processorRounds: [Double] = []
 
     for _ in 0..<timeMeasurementRoundCount {
         var samples: [Double] = []
         samples.reserveCapacity(measuredRuns)
+        var processorSamples: [Double] = []
+        processorSamples.reserveCapacity(measuredRuns)
 
         for _ in 0..<measuredRuns {
+            let processorStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             let start = clock.now
             try body()
             let elapsed = start.duration(to: clock.now)
+            let processorTime = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - processorStart
+            processorSamples.append(Double(processorTime) / 1e6)
             let components = elapsed.components
             let milliseconds = Double(components.seconds) * 1_000.0 + Double(components.attoseconds) / 1e15
             samples.append(milliseconds)
         }
 
         rounds.append(percentile99(samples))
+        processorRounds.append(percentile99(processorSamples))
     }
+    let figures = processorRounds.map { String(($0 * 1_000).rounded() / 1_000) }.joined(separator: ", ")
+    let note = "\(rule): \(what), input \(input), processor time of rounds \(figures) ms\n"
+    FileHandle.standardError.write(Data(note.utf8))
 
     return MeasuredResult(
         rule: rule,

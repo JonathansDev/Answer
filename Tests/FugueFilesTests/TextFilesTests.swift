@@ -263,11 +263,124 @@ struct TextFilesTests {
             size: disk.size, modified: disk.modified, fileNumber: disk.fileNumber, digest: opened.stamp.digest)
         #expect(hidden == disk)
         #expect(disk.digest != opened.stamp.digest)
-        await #expect(throws: FileFailure.self) {
-            try await files.save("mine", to: file, encoding: .utf8, replacing: hidden)
+        // Refused before anything is exchanged, so a failing way back cannot matter.
+        let failing = TextFiles { now, _ in now == .swapBack ? EIO : nil }
+        await #expect(throws: FileFailure.changedOnDisk(disk)) {
+            try await failing.save("mine", to: file, encoding: .utf8, replacing: hidden)
         }
         #expect(try content(file) == "two")
         #expect(try folder.names() == ["a"])
+    }
+
+    /// The limit is one of opening. What was saved can still be saved over.
+    @Test func aFileThatGrewPastTheLimitIsStillSaved() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a")
+        let small = TextFiles(byteLimit: 4)
+        let first = try await small.save("123456", to: file, encoding: .utf8, replacing: nil)
+        try await small.save("1234567", to: file, encoding: .utf8, replacing: first)
+        #expect(try content(file) == "1234567")
+        #expect(try folder.names() == ["a"])
+    }
+
+    /// 83 Chinese characters and `.txt` are 253 bytes of the 255 a name may have.
+    @Test func aLongNameIsShortenedForTheOtherVersion() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file(String(repeating: "長", count: 83) + ".txt", "old")
+        let opened = try await files.open(file)
+        let meddling = TextFiles { now, _ in
+            if now == .swap { try? Data("somebody else".utf8).write(to: file) }
+            return now == .swapBack ? EIO : nil
+        }
+        do {
+            try await meddling.save("mine", to: file, encoding: .utf8, replacing: opened.stamp)
+            Issue.record("The other text was not noticed.")
+        } catch FileFailure.otherVersionKept(let kept, _) {
+            #expect(kept.deletingLastPathComponent().lastPathComponent == folder.url.lastPathComponent)
+            #expect(kept.lastPathComponent.hasSuffix(" (other version).txt"))
+            #expect(try content(kept) == "somebody else")
+        }
+    }
+
+    /// A second write while the first other text is being put back: that one is kept, and ours is not in the file.
+    @Test func aSecondWriteWhilePuttingBackIsKept() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "old")
+        let opened = try await files.open(file)
+        let meddling = TextFiles { now, _ in
+            if now == .swap { try? Data("second".utf8).write(to: file) }
+            if now == .swapBack { try? Data("third, longer".utf8).write(to: file) }
+            return nil
+        }
+        do {
+            try await meddling.save("mine", to: file, encoding: .utf8, replacing: opened.stamp)
+            Issue.record("The other texts were not noticed.")
+        } catch FileFailure.otherVersionKept(let kept, let isSaved) {
+            #expect(!isSaved)
+            #expect(try content(file) == "second")
+            #expect(try content(kept) == "third, longer")
+            #expect(try folder.names() == ["a", "a (other version)"])
+        }
+    }
+
+    /// A volume that cannot exchange two files, as FAT: the last look is just before the renaming.
+    @Test func withoutExchangingAWriteBeforeTheRenamingStillStays() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "old")
+        let opened = try await files.open(file)
+        let meddling = TextFiles { now, _ in
+            if now == .swap { try? Data("somebody else".utf8).write(to: file) }
+            return now == .askToSwap ? ENOTSUP : nil
+        }
+        await #expect(throws: FileFailure.self) {
+            try await meddling.save("mine", to: file, encoding: .utf8, replacing: opened.stamp)
+        }
+        #expect(try content(file) == "somebody else")
+        #expect(try folder.names() == ["a"])
+    }
+
+    @Test func withoutExchangingAFileIsStillMadeAndSaved() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a")
+        let plain = TextFiles { now, _ in now == .askToSwap ? ENOTSUP : nil }
+        let first = try await plain.save("one", to: file, encoding: .utf8, replacing: nil)
+        try await plain.save("two", to: file, encoding: .utf8, replacing: first)
+        #expect(try content(file) == "two")
+        #expect(try folder.names() == ["a"])
+    }
+
+    /// While the text is being written, only its owner may read the temporary file.
+    @Test func theTemporaryFileIsWrittenForItsOwnerOnly() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a", "old")
+        let opened = try await files.open(file)
+        let modes = Paths()
+        let watching = TextFiles { now, path in
+            if now == .write {
+                var info = stat()
+                if unsafe lstat(path, &info) == 0 { modes.add(String(info.st_mode & 0o777, radix: 8)) }
+            }
+            return nil
+        }
+        try await watching.save("new", to: file, encoding: .utf8, replacing: opened.stamp)
+        #expect(modes.all == ["600"])
+    }
+
+    /// A Chinese Big5 file with one broken byte: UTF-8 gives up at the first character, Big5 at the broken one.
+    @Test func theFailureNamesTheFurthestByteAnyEncodingReached() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let file = try folder.file("a")
+        try Data([0xA4, 0xA4, 0xA4, 0xE5, 0xA4, 0x20]).write(to: file)
+        await #expect(throws: FileFailure.undecodable(DecodingFailure(byteOffset: 4))) {
+            try await files.open(file)
+        }
     }
 
     @Test func aFileThatNeverRestsIsNotOpenedHalf() async throws {
@@ -330,10 +443,12 @@ struct TextFilesTests {
         let file = try folder.file("a", "old")
         let key = "com.apple.TextEncoding"
         let note = Array("big5;2563".utf8)
-        try #require(unsafe setxattr(file.path, key, note, note.count, 0, 0) == 0)
+        let added = unsafe setxattr(file.path, key, note, note.count, 0, 0)
+        try #require(added == 0)
         let opened = try await files.open(file)
         try await files.save("new", to: file, encoding: FileEncoding(name: name), replacing: opened.stamp)
-        #expect((unsafe getxattr(file.path, key, nil, 0, 0, 0) == note.count) == isKept)
+        let left = unsafe getxattr(file.path, key, nil, 0, 0, 0)
+        #expect((left == note.count) == isKept)
     }
 
     /// The rules a folder hands down stay on a file that is saved, and reach one that is made there.
@@ -342,7 +457,8 @@ struct TextFilesTests {
         defer { folder.remove() }
         let inside = try folder.file("inner")
         try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
-        try run("/bin/chmod", "+a", "everyone deny execute,file_inherit", inside.path)
+        // For the files only: on the folder itself this right is the right to look inside it.
+        try run("/bin/chmod", "+a", "everyone deny execute,file_inherit,only_inherit", inside.path)
         let file = inside.appending(path: "a")
         try Data("old".utf8).write(to: file)
         let before = try run("/bin/ls", "-le", file.path)

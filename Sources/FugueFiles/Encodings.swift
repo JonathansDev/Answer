@@ -196,16 +196,20 @@ public struct FileCoders: Sendable {
         }
     }
 
-    /// Why `decode(_:)` gave nothing: what the coder it relied on first says.
+    /// Why `decode(_:)` gave nothing. With a mark, what its coder says. Without one, the furthest byte any coder
+    /// reached: the file is most likely in that encoding and broken there.
     func failure(reading bytes: Data) -> DecodingFailure {
         let marked = coders.first { !$0.byteOrderMark.isEmpty && bytes.starts(with: $0.byteOrderMark) }
-        guard let coder = marked ?? coders.first else { return DecodingFailure(byteOffset: 0) }
-        do throws(DecodingFailure) {
-            _ = try read(bytes, with: coder)
-        } catch {
-            return error
+        let tried = marked.map { [$0] } ?? coders.filter { !$0.name.hasPrefix("UTF-16") }
+        var furthest = DecodingFailure(byteOffset: 0)
+        for coder in tried {
+            do throws(DecodingFailure) {
+                _ = try read(bytes, with: coder)
+            } catch {
+                if error.byteOffset > furthest.byteOffset { furthest = error }
+            }
         }
-        return DecodingFailure(byteOffset: 0)
+        return furthest
     }
 
     /// The offset of a failure counts from the start of `bytes`, the mark included.
