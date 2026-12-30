@@ -21,7 +21,7 @@ public struct PictureDifference: Hashable, Sendable {
     public let matches: Bool
     /// The found picture faded, with the differing pixels in magenta. Nil when the pictures match
     /// or their sizes differ.
-    public let marked: Picture?
+    public let marked: ScreenPicture?
 }
 
 /// A pixel differs when, in either direction, a channel of it lies outside the lowest and highest value of
@@ -29,7 +29,7 @@ public struct PictureDifference: Hashable, Sendable {
 /// lies between its neighbours and passes; ink that is gone, moved by more than `reach` or of another
 /// colour does not.
 public func comparePictures(
-    expected: Picture, found: Picture, tolerance: PictureTolerance = PictureTolerance()
+    expected: ScreenPicture, found: ScreenPicture, tolerance: PictureTolerance = PictureTolerance()
 ) -> PictureDifference {
     guard expected.width == found.width, expected.height == found.height else {
         let count = max(expected.width * expected.height, found.width * found.height)
@@ -78,7 +78,7 @@ public func comparePictures(
     }
 
     let matches = differing.count <= tolerance.pixels
-    var marked: Picture?
+    var marked: ScreenPicture?
     if !matches {
         var pixels = found.pixels.map { UInt8(Int($0) / 4 + 191) }
         for index in differing {
@@ -87,7 +87,7 @@ public func comparePictures(
             pixels[index + 2] = 255
             pixels[index + 3] = 255
         }
-        marked = Picture(width: width, height: height, pixels: pixels)
+        marked = ScreenPicture(width: width, height: height, pixels: pixels)
     }
     return PictureDifference(sizeDiffers: false, differingPixels: differing.count, matches: matches, marked: marked)
 }

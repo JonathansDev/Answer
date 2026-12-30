@@ -32,7 +32,7 @@ public struct ReferencePictures: Sendable {
     }
 
     public func check(
-        _ picture: Picture, name: String, appearance: ScreenAppearance = .light,
+        _ picture: ScreenPicture, name: String, appearance: ScreenAppearance = .light,
         tolerance: PictureTolerance = PictureTolerance()
     ) throws -> PictureCheck {
         let folder = "macOS-\(generation)"
@@ -41,10 +41,10 @@ public struct ReferencePictures: Sendable {
         let target = output.appending(path: folder)
         let found = target.appending(path: "\(file).png")
 
-        var expected: Picture?
+        var expected: ScreenPicture?
         var difference: PictureDifference?
         if FileManager.default.fileExists(atPath: reference.path) {
-            let kept = try Picture(contentsOf: reference)
+            let kept = try ScreenPicture(contentsOf: reference)
             let result = comparePictures(expected: kept, found: picture, tolerance: tolerance)
             if result.matches { return .matched }
             expected = kept

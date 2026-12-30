@@ -409,7 +409,7 @@ public enum ScreenAppearance: String, Hashable, Sendable, CaseIterable {
 }
 
 /// Pixels in sRGB, four bytes each (red, green, blue, alpha, premultiplied), rows from the top.
-public struct Picture: Hashable, Sendable {
+public struct ScreenPicture: Hashable, Sendable {
     public let width: Int
     public let height: Int
     public let pixels: [UInt8]
@@ -419,7 +419,7 @@ public struct Picture: Hashable, Sendable {
 
     /// The view and what is in it, drawn offscreen at `scale` pixels to the point, whatever screen there is.
     @MainActor
-    public static func of(_ view: NSView, scale: Int = 2, appearance: ScreenAppearance = .light) throws -> Picture {
+    public static func of(_ view: NSView, scale: Int = 2, appearance: ScreenAppearance = .light) throws -> ScreenPicture {
         contractOnly()
     }
 
@@ -452,13 +452,13 @@ public struct PictureDifference: Hashable, Sendable {
     public let matches: Bool
     /// The found picture faded, with the differing pixels in magenta. Nil when the pictures match
     /// or their sizes differ.
-    public let marked: Picture?
+    public let marked: ScreenPicture?
 }
 
 /// A pixel differs when, in either direction, a channel of it lies outside the lowest and highest value of
 /// that channel around the same place in the other picture, by more than the tolerance.
 public func comparePictures(
-    expected: Picture, found: Picture, tolerance: PictureTolerance = PictureTolerance()
+    expected: ScreenPicture, found: ScreenPicture, tolerance: PictureTolerance = PictureTolerance()
 ) -> PictureDifference { contractOnly() }
 
 public enum PictureCheck: Hashable, Sendable {
@@ -478,7 +478,7 @@ public struct ReferencePictures: Sendable {
     public init(references: URL, output: URL? = nil, generation: Int? = nil) { contractOnly() }
 
     public func check(
-        _ picture: Picture, name: String, appearance: ScreenAppearance = .light,
+        _ picture: ScreenPicture, name: String, appearance: ScreenAppearance = .light,
         tolerance: PictureTolerance = PictureTolerance()
     ) throws -> PictureCheck { contractOnly() }
 }

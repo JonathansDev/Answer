@@ -22,7 +22,7 @@ public enum ScreenAppearance: String, Hashable, Sendable, CaseIterable {
 }
 
 /// Pixels in sRGB, four bytes each (red, green, blue, alpha, premultiplied), rows from the top.
-public struct Picture: Hashable, Sendable {
+public struct ScreenPicture: Hashable, Sendable {
     public let width: Int
     public let height: Int
     public let pixels: [UInt8]
@@ -37,7 +37,7 @@ public struct Picture: Hashable, Sendable {
 
     /// The view and what is in it, drawn offscreen at `scale` pixels to the point, whatever screen there is.
     @MainActor
-    public static func of(_ view: NSView, scale: Int = 2, appearance: ScreenAppearance = .light) throws -> Picture {
+    public static func of(_ view: NSView, scale: Int = 2, appearance: ScreenAppearance = .light) throws -> ScreenPicture {
         _ = NSApplication.shared
         let former = view.appearance
         view.appearance = appearance.appearance
@@ -55,7 +55,7 @@ public struct Picture: Hashable, Sendable {
         bitmap.size = bounds.size
         view.cacheDisplay(in: bounds, to: bitmap)
         guard let image = bitmap.cgImage else { throw ScreenError.noPicture("nothing was drawn") }
-        return try Picture(image)
+        return try ScreenPicture(image)
     }
 
     init(_ image: CGImage) throws {

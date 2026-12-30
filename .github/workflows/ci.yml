@@ -305,6 +305,7 @@ jobs:
           : >> "$RUNNER_TEMP/rules-private.txt"
           : >> "$RUNNER_TEMP/failed-ids.txt"
           print "FUGUE_CI=$PWD/.build/release/FugueCI" >> "$GITHUB_ENV"
+          print "FUGUE_PICTURES=$RUNNER_TEMP/extras/pictures" >> "$GITHUB_ENV"
 
       # What the last job looks for in this run's own public log, encrypted because it names the core.
       - name: Names the log may not show
@@ -418,6 +419,11 @@ jobs:
           source Scripts/CI-Helpers.zsh
           quiet_build "Release build" swift build -c release $testing_build_flags
           print "The release build has no errors and no warnings."
+          # The trial app, for somebody to try; a copy of one of the two is enough.
+          if [[ -f Apps/MDView/Bundle.zsh && $PART == 1 ]]; then
+            zsh Apps/MDView/Bundle.zsh "$(swift build -c release --show-bin-path)/MDView" "$RUNNER_TEMP/extras" >> $log 2>&1 \
+              || { print "The trial app could not be put together; the sealed log says why."; exit 1 }
+          fi
 
       - name: Test build
         id: testbuild
@@ -763,8 +769,13 @@ jobs:
           seal Log "$RUNNER_TEMP/Checks.log" "$RUNNER_TEMP/Checks-${{ matrix.runner }}-${{ matrix.part }}.sealed"
           seal Results "$RUNNER_TEMP/passed-now.txt" "$RUNNER_TEMP/passed-now.sealed"
           seal Results "$RUNNER_TEMP/measurements.txt" "$RUNNER_TEMP/measurements.sealed"
+          # Pictures that differ from their reference and the trial app show the core, so they leave only sealed.
+          if [[ -d $RUNNER_TEMP/extras ]]; then
+            tar -czf "$RUNNER_TEMP/extras.tar.gz" -C "$RUNNER_TEMP/extras" .
+            seal Extras "$RUNNER_TEMP/extras.tar.gz" "$RUNNER_TEMP/extras.sealed"
+          fi
           uploads=("$RUNNER_TEMP/Checks-${{ matrix.runner }}-${{ matrix.part }}.sealed" "$RUNNER_TEMP/examples-upload"
-            "$RUNNER_TEMP/passed-now.sealed" "$RUNNER_TEMP/measurements.sealed")
+            "$RUNNER_TEMP/passed-now.sealed" "$RUNNER_TEMP/measurements.sealed" "$RUNNER_TEMP/extras.sealed")
           existing=()
           for upload in $uploads; do
             [[ -e $upload ]] && existing+=($upload)
@@ -778,6 +789,13 @@ jobs:
           path: ${{ runner.temp }}/Checks-${{ matrix.runner }}-${{ matrix.part }}.sealed
           if-no-files-found: ignore
           retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() && steps.artifacts.outcome == 'success' }}
+        with:
+          name: Extras ${{ matrix.label }}
+          path: ${{ runner.temp }}/extras.sealed
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && (needs.plan.outputs.tier == 'step' || needs.plan.outputs.tier == 'phase') && steps.artifacts.outcome == 'success' }}
         with:

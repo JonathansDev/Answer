@@ -39,27 +39,27 @@ private final class Corner: NSView {
 }
 
 /// White, `width` by 10, with black columns.
-private func stripes(_ columns: [Int], width: Int = 12, grey: UInt8 = 0) -> Picture? {
+private func stripes(_ columns: [Int], width: Int = 12, grey: UInt8 = 0) -> ScreenPicture? {
     var pixels = [UInt8](repeating: 255, count: width * 10 * 4)
     for y in 0..<10 {
         for x in columns {
             for channel in 0..<3 { pixels[(y * width + x) * 4 + channel] = grey }
         }
     }
-    return Picture(width: width, height: 10, pixels: pixels)
+    return ScreenPicture(width: width, height: 10, pixels: pixels)
 }
 
 @MainActor
 @Suite struct FugueCheckScreenPictureTests {
-    private func picture(_ change: (Page) -> Void = { _ in }) throws -> Picture {
+    private func picture(_ change: (Page) -> Void = { _ in }) throws -> ScreenPicture {
         let page = Page(frame: NSRect(x: 0, y: 0, width: 160, height: 40))
         change(page)
-        return try Picture.of(page)
+        return try ScreenPicture.of(page)
     }
 
     @Test func fugueCheckScreenR1APictureHasTwoPixelsToThePointFromTheTop() throws {
         for flips in [true, false] {
-            let drawn = try Picture.of(Corner(flips: flips))
+            let drawn = try ScreenPicture.of(Corner(flips: flips))
             #expect(drawn.width == 40)
             #expect(drawn.height == 40)
             let topLeft = Array(drawn.pixels[0..<4])
@@ -110,7 +110,7 @@ private func stripes(_ columns: [Int], width: Int = 12, grey: UInt8 = 0) -> Pict
         #expect(difference.sizeDiffers)
         #expect(!difference.matches)
         #expect(difference.marked == nil)
-        #expect(Picture(width: 2, height: 2, pixels: [0]) == nil)
+        #expect(ScreenPicture(width: 2, height: 2, pixels: [0]) == nil)
     }
 
     @Test func fugueCheckScreenR4R5ReferencesStandByGenerationAndAreNeverWrittenByACheck() throws {
@@ -142,7 +142,7 @@ private func stripes(_ columns: [Int], width: Int = 12, grey: UInt8 = 0) -> Pict
         #expect(
             files.map(\.lastPathComponent)
                 == ["stripes.light.png", "stripes.light.expected.png", "stripes.light.marked.png"])
-        #expect(try Picture(contentsOf: files[1]) == right)
+        #expect(try ScreenPicture(contentsOf: files[1]) == right)
 
         let other = ReferencePictures(references: kept, output: root.appending(path: "found"), generation: 27)
         guard case .missing = try other.check(right, name: "stripes") else {
